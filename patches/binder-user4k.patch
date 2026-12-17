@@ -1,0 +1,207 @@
+diff --git i/drivers/android/binder.c w/drivers/android/binder.c
+index bc8bc9ee4..2092c4a7b 100644
+--- i/drivers/android/binder.c
++++ w/drivers/android/binder.c
+@@ -48,6 +48,7 @@
+ #include <linux/fs.h>
+ #include <linux/list.h>
+ #include <linux/miscdevice.h>
++#include <linux/mman.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/nsproxy.h>
+@@ -6039,6 +6040,25 @@ static const struct vm_operations_struct binder_vm_ops = {
+ 	.fault = binder_vm_fault,
+ };
+ 
++static unsigned long binder_get_unmapped_area(struct file *filp,
++		unsigned long addr, unsigned long len, unsigned long pgoff,
++		unsigned long flags)
++{
++#ifdef CONFIG_MM_SUBPAGE
++	if (mm_page_size(current->mm) < PAGE_SIZE &&
++	    !addr && !(flags & MAP_FIXED) &&
++	    len <= TASK_SIZE - PAGE_SIZE) {
++		unsigned long addr_align;
++
++		addr_align = mm_get_unmapped_area(filp, addr, len + PAGE_SIZE,
++						  pgoff, flags);
++		if (!IS_ERR_VALUE(addr_align))
++			return ALIGN(addr_align, PAGE_SIZE);
++	}
++#endif
++	return mm_get_unmapped_area(filp, addr, len, pgoff, flags);
++}
++
+ static int binder_mmap(struct file *filp, struct vm_area_struct *vma)
+ {
+ 	struct binder_proc *proc = filp->private_data;
+@@ -7005,6 +7025,7 @@ const struct file_operations binder_fops = {
+ 	.unlocked_ioctl = binder_ioctl,
+ 	.compat_ioctl = compat_ptr_ioctl,
+ 	.mmap = binder_mmap,
++	.get_unmapped_area = binder_get_unmapped_area,
+ 	.open = binder_open,
+ 	.flush = binder_flush,
+ 	.release = binder_release,
+diff --git i/drivers/android/binder_alloc.c w/drivers/android/binder_alloc.c
+index e4488ad86..f2a955450 100644
+--- i/drivers/android/binder_alloc.c
++++ w/drivers/android/binder_alloc.c
+@@ -251,6 +251,35 @@ static struct page *binder_page_lookup(struct binder_alloc *alloc,
+ 	return npages > 0 ? page : NULL;
+ }
+ 
++static inline unsigned long
++binder_page_down(const struct binder_alloc *alloc, unsigned long addr)
++{
++	return alloc->vm_start + ((addr - alloc->vm_start) & PAGE_MASK);
++}
++
++static inline unsigned long
++binder_page_up(const struct binder_alloc *alloc, unsigned long addr)
++{
++	return alloc->vm_start + PAGE_ALIGN(addr - alloc->vm_start);
++}
++
++static inline bool
++binder_page_aligned(const struct binder_alloc *alloc, unsigned long addr)
++{
++	return PAGE_ALIGNED(addr - alloc->vm_start);
++}
++
++static int binder_insert_page_vma(struct vm_area_struct *vma,
++				  unsigned long addr,
++				  struct page *page)
++{
++#ifdef CONFIG_MM_SUBPAGE
++	if (mm_page_size(vma->vm_mm) < PAGE_SIZE)
++		return vm_insert_pages_range(vma, addr, &page, 1, 0, PAGE_SIZE);
++#endif
++	return vm_insert_page(vma, addr, page);
++}
++
+ static int binder_page_insert(struct binder_alloc *alloc,
+ 			      unsigned long addr,
+ 			      struct page *page)
+@@ -263,7 +292,7 @@ static int binder_page_insert(struct binder_alloc *alloc,
+ 	vma = lock_vma_under_rcu(mm, addr);
+ 	if (vma) {
+ 		if (binder_alloc_is_mapped(alloc))
+-			ret = vm_insert_page(vma, addr, page);
++			ret = binder_insert_page_vma(vma, addr, page);
+ 		vma_end_read(vma);
+ 		return ret;
+ 	}
+@@ -272,7 +301,7 @@ static int binder_page_insert(struct binder_alloc *alloc,
+ 	mmap_read_lock(mm);
+ 	vma = vma_lookup(mm, addr);
+ 	if (vma && binder_alloc_is_mapped(alloc))
+-		ret = vm_insert_page(vma, addr, page);
++		ret = binder_insert_page_vma(vma, addr, page);
+ 	mmap_read_unlock(mm);
+ 
+ 	return ret;
+@@ -365,8 +394,8 @@ static int binder_install_buffer_pages(struct binder_alloc *alloc,
+ 	unsigned long start, final;
+ 	unsigned long page_addr;
+ 
+-	start = buffer->user_data & PAGE_MASK;
+-	final = PAGE_ALIGN(buffer->user_data + size);
++	start = binder_page_down(alloc, buffer->user_data);
++	final = binder_page_up(alloc, buffer->user_data + size);
+ 
+ 	for (page_addr = start; page_addr < final; page_addr += PAGE_SIZE) {
+ 		unsigned long index;
+@@ -581,9 +610,9 @@ static struct binder_buffer *binder_alloc_new_buf_locked(
+ 	 * adjacent in-use buffer. In such case, the page has been already
+ 	 * removed from the freelist so we trim our range short.
+ 	 */
+-	next_used_page = (buffer->user_data + buffer_size) & PAGE_MASK;
+-	curr_last_page = PAGE_ALIGN(buffer->user_data + size);
+-	binder_lru_freelist_del(alloc, PAGE_ALIGN(buffer->user_data),
++	next_used_page = binder_page_down(alloc, buffer->user_data + buffer_size);
++	curr_last_page = binder_page_up(alloc, buffer->user_data + size);
++	binder_lru_freelist_del(alloc, binder_page_up(alloc, buffer->user_data),
+ 				min(next_used_page, curr_last_page));
+ 
+ 	rb_erase(&buffer->rb_node, &alloc->free_buffers);
+@@ -699,14 +728,16 @@ struct binder_buffer *binder_alloc_new_buf(struct binder_alloc *alloc,
+ }
+ EXPORT_SYMBOL_IF_KUNIT(binder_alloc_new_buf);
+ 
+-static unsigned long buffer_start_page(struct binder_buffer *buffer)
++static unsigned long buffer_start_page(struct binder_alloc *alloc,
++				       struct binder_buffer *buffer)
+ {
+-	return buffer->user_data & PAGE_MASK;
++	return binder_page_down(alloc, buffer->user_data);
+ }
+ 
+-static unsigned long prev_buffer_end_page(struct binder_buffer *buffer)
++static unsigned long prev_buffer_end_page(struct binder_alloc *alloc,
++					  struct binder_buffer *buffer)
+ {
+-	return (buffer->user_data - 1) & PAGE_MASK;
++	return binder_page_down(alloc, buffer->user_data - 1);
+ }
+ 
+ static void binder_delete_free_buffer(struct binder_alloc *alloc,
+@@ -714,23 +745,23 @@ static void binder_delete_free_buffer(struct binder_alloc *alloc,
+ {
+ 	struct binder_buffer *prev, *next;
+ 
+-	if (PAGE_ALIGNED(buffer->user_data))
++	if (binder_page_aligned(alloc, buffer->user_data))
+ 		goto skip_freelist;
+ 
+ 	BUG_ON(alloc->buffers.next == &buffer->entry);
+ 	prev = binder_buffer_prev(buffer);
+ 	BUG_ON(!prev->free);
+-	if (prev_buffer_end_page(prev) == buffer_start_page(buffer))
++	if (prev_buffer_end_page(alloc, prev) == buffer_start_page(alloc, buffer))
+ 		goto skip_freelist;
+ 
+ 	if (!list_is_last(&buffer->entry, &alloc->buffers)) {
+ 		next = binder_buffer_next(buffer);
+-		if (buffer_start_page(next) == buffer_start_page(buffer))
++		if (buffer_start_page(alloc, next) == buffer_start_page(alloc, buffer))
+ 			goto skip_freelist;
+ 	}
+ 
+-	binder_lru_freelist_add(alloc, buffer_start_page(buffer),
+-				buffer_start_page(buffer) + PAGE_SIZE);
++	binder_lru_freelist_add(alloc, buffer_start_page(alloc, buffer),
++				buffer_start_page(alloc, buffer) + PAGE_SIZE);
+ skip_freelist:
+ 	list_del(&buffer->entry);
+ 	kfree(buffer);
+@@ -764,8 +795,8 @@ static void binder_free_buf_locked(struct binder_alloc *alloc,
+ 			      alloc->pid, size, alloc->free_async_space);
+ 	}
+ 
+-	binder_lru_freelist_add(alloc, PAGE_ALIGN(buffer->user_data),
+-				(buffer->user_data + buffer_size) & PAGE_MASK);
++	binder_lru_freelist_add(alloc, binder_page_up(alloc, buffer->user_data),
++				binder_page_down(alloc, buffer->user_data + buffer_size));
+ 
+ 	rb_erase(&buffer->rb_node, &alloc->allocated_buffers);
+ 	buffer->free = 1;
+@@ -910,8 +941,15 @@ int binder_alloc_mmap_handler(struct binder_alloc *alloc,
+ 		failure_string = "already mapped";
+ 		goto err_already_mapped;
+ 	}
+-	alloc->buffer_size = min_t(unsigned long, vma->vm_end - vma->vm_start,
+-				   SZ_4M);
++	alloc->buffer_size = round_down(min_t(unsigned long,
++					      vma->vm_end - vma->vm_start,
++					      SZ_4M),
++					PAGE_SIZE);
++	if (!alloc->buffer_size) {
++		ret = -EINVAL;
++		failure_string = "vma smaller than PAGE_SIZE";
++		goto err_already_mapped;
++	}
+ 	mutex_unlock(&binder_alloc_mmap_lock);
+ 
+ 	alloc->vm_start = vma->vm_start;

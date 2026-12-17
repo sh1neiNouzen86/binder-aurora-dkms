@@ -1,0 +1,8 @@
+GNU GENERAL PUBLIC LICENSE
+Version 2, June 1991
+
+This project is licensed under the GNU General Public License v2.0 only
+(SPDX-License-Identifier: GPL-2.0-only), matching the Linux kernel Android
+Binder subsystem sources from which it is derived.
+
+Full license text: https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt

@@ -1,0 +1,17 @@
+# Kbuild / kernel module build artifacts
+*.o
+*.o.d
+*.ko
+*.ko.zst
+*.mod
+*.mod.c
+*.mod.o
+*.cmd
+.*.cmd
+.module-common.c
+.module-common.o
+Module.symvers
+modules.order
+.tmp_versions/
+*.symtypes
+*.symversions
