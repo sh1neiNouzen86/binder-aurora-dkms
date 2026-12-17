@@ -35,7 +35,28 @@ Android 13 ARM64 userspace runs in 4 KiB page mode (`PR_AURORA_SET_DEFAULT_PAGE_
 
 ## Installation
 
-### 1. Build & Install the DKMS Module
+### Option A: Omarchy-Native Package (`PKGBUILD` + `omarchy install`)
+
+Install the Arch/Omarchy package (registers DKMS sources, modprobe/modules-load config, and native `omarchy install waydroid` / `omarchy install waydroid ui` commands):
+
+```bash
+git clone https://github.com/sh1neiNouzen86/binder-aurora-dkms.git
+cd binder-aurora-dkms
+makepkg -si
+```
+
+Then use the native Omarchy CLI commands:
+
+```bash
+omarchy install waydroid      # Installs Waydroid + user4k wrapper + SwiftShader + UFW rules
+omarchy install waydroid ui   # Reskins Android with Lawnchair 15 + Lawnicons + Material You Dark OLED
+```
+
+Both commands register automatically in `omarchy install --help`.
+
+### Option B: Direct Script Install (No Package)
+
+#### 1. Build & Install the DKMS Module
 
 ```bash
 sudo ./install-dkms.sh
@@ -43,7 +64,7 @@ sudo ./install-dkms.sh
 
 This installs the source to `/usr/src/binder-aurora-7.3/`, builds and installs `binder_linux.ko` with `LLVM=1`, configures `/etc/modprobe.d/binder_linux.conf` and `/etc/modules-load.d/waydroid-binder.conf`, and loads `binder_linux` if already running the target kernel.
 
-### 2. Configure Waydroid Runtime for Apple Silicon (Optional)
+#### 2. Configure Waydroid Runtime for Apple Silicon (Optional)
 
 ```bash
 sudo ./scripts/setup-waydroid-aurora.sh

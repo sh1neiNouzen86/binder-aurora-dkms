@@ -1,0 +1,90 @@
+#!/bin/bash
+
+# omarchy:group=install
+# omarchy:name=waydroid ui
+# omarchy:summary=Reskin Waydroid with Lawnchair 15, Lawnicons, Material You Dark OLED theme, and snappy 0.5x animations
+# omarchy:requires-sudo=false
+
+set -euo pipefail
+
+LAWNCHAIR_URL="https://github.com/LawnchairLauncher/lawnchair/releases/download/v15.0.0-beta3.0/Lawnchair.15.0.0.Beta.3.0.apk"
+LAWNICONS_URL="https://github.com/LawnchairLauncher/lawnicons/releases/download/v2.19.0/Lawnicons.2.19.0.apk"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy-waydroid-ui"
+WAYDROID_BIN="/usr/local/bin/waydroid"
+[[ -x "$WAYDROID_BIN" ]] || WAYDROID_BIN="/usr/bin/waydroid"
+
+command -v adb >/dev/null 2>&1 || { echo "Missing adb (install android-tools)" >&2; exit 1; }
+command -v curl >/dev/null 2>&1 || { echo "Missing curl" >&2; exit 1; }
+
+mkdir -p "$CACHE_DIR"
+if [[ ! -f "$CACHE_DIR/Lawnchair.15.0.0.Beta.3.0.apk" ]]; then
+  echo "Downloading Lawnchair 15 Beta 3..."
+  curl -fL "$LAWNCHAIR_URL" -o "$CACHE_DIR/Lawnchair.15.0.0.Beta.3.0.apk"
+fi
+if [[ ! -f "$CACHE_DIR/Lawnicons.2.19.0.apk" ]]; then
+  echo "Downloading Lawnicons 2.19.0..."
+  curl -fL "$LAWNICONS_URL" -o "$CACHE_DIR/Lawnicons.2.19.0.apk"
+fi
+
+if ! "$WAYDROID_BIN" status 2>/dev/null | grep -q 'Session:.*RUNNING'; then
+  echo "Starting Waydroid session..."
+  setsid "$WAYDROID_BIN" </dev/null >/tmp/waydroid-ui-reskin.log 2>&1 &
+fi
+
+echo "Waiting for Waydroid container IP..."
+IP=""
+for _ in $(seq 1 30); do
+  IP="$("$WAYDROID_BIN" status 2>/dev/null | awk '/^IP address:/ && $3 != "UNKNOWN" {print $3}')"
+  [[ -n "$IP" ]] && break
+  sleep 2
+done
+[[ -n "$IP" ]] || { echo "Waydroid container IP not ready. Start Waydroid and retry." >&2; exit 1; }
+
+echo "Connecting ADB to ${IP}:5555 (accept USB debugging in Android if prompted)..."
+adb start-server >/dev/null 2>&1 || true
+for _ in $(seq 1 20); do
+  adb connect "${IP}:5555" >/dev/null 2>&1 || true
+  if adb devices | awk -v ip="$IP" '$1 ~ ("^" ip ":") && $2 == "device" {found=1} END {exit !found}'; then
+    break
+  fi
+  sleep 1
+done
+
+ADB=(adb -s "${IP}:5555")
+for _ in $(seq 1 30); do
+  if [[ "$("${ADB[@]}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == "1" ]] && \
+     "${ADB[@]}" shell "service check package" 2>/dev/null | grep -q "found"; then
+    break
+  fi
+  sleep 1
+done
+
+echo "Installing Lawnchair 15 and Lawnicons 2.19.0..."
+"${ADB[@]}" install -r "$CACHE_DIR/Lawnchair.15.0.0.Beta.3.0.apk"
+"${ADB[@]}" install -r "$CACHE_DIR/Lawnicons.2.19.0.apk"
+
+echo "Applying Material You Dark OLED theme, Rounded Squircle icons, Lato font, and 0.5x animations..."
+"${ADB[@]}" shell "
+cmd uimode night yes
+cmd overlay enable org.lineageos.overlay.customization.blacktheme 2>/dev/null || true
+cmd overlay enable com.android.theme.icon.squircle 2>/dev/null || true
+cmd overlay enable com.android.theme.icon_pack.rounded.android 2>/dev/null || true
+cmd overlay enable com.android.theme.icon_pack.rounded.systemui 2>/dev/null || true
+cmd overlay enable com.android.theme.icon_pack.rounded.settings 2>/dev/null || true
+cmd overlay enable org.lineageos.overlay.font.lato 2>/dev/null || true
+settings put global window_animation_scale 0.5
+settings put global transition_animation_scale 0.5
+settings put global animator_duration_scale 0.5
+settings put global disable_window_blurs 1
+settings put secure themed_icon 1
+"
+
+LAWN_COMP="$("${ADB[@]}" shell "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.HOME" | grep -i lawnchair | awk '{print $NF}' | head -n 1 | tr -d '\r')"
+if [[ -n "$LAWN_COMP" ]]; then
+  echo "Setting default home launcher to ${LAWN_COMP}..."
+  "${ADB[@]}" shell "cmd package set-home-activity ${LAWN_COMP}"
+  "${ADB[@]}" shell "am start -a android.intent.action.MAIN -c android.intent.category.HOME" >/dev/null
+fi
+
+echo ""
+echo "Waydroid UI reskin applied! Inside Lawnchair Settings -> General -> Icon pack, select Lawnicons to enable monochrome Material You icons."

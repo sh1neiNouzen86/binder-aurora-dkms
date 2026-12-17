@@ -1,0 +1,103 @@
+#!/bin/bash
+
+# omarchy:group=install
+# omarchy:name=waydroid
+# omarchy:summary=Install Waydroid with out-of-tree Android Binder DKMS (user4k) on stock linux-aurora
+# omarchy:requires-sudo=true
+
+set -euo pipefail
+
+REPO_URL="${BINDER_AURORA_REPO:-https://github.com/sh1neiNouzen86/binder-aurora-dkms.git}"
+DKMS_SRC="/usr/src/binder-aurora-7.3"
+
+echo "Installing Waydroid and Binder DKMS prerequisites..."
+if command -v omarchy-pkg-add >/dev/null 2>&1; then
+  omarchy-pkg-add dkms clang llvm lld bc android-tools lxc python-gbinder python-gobject nftables dnsmasq gtk3 python-dbus
+else
+  sudo pacman -Sy --needed --noconfirm dkms clang llvm lld bc android-tools lxc python-gbinder python-gobject nftables dnsmasq gtk3 python-dbus
+fi
+
+if ! pacman -Q waydroid >/dev/null 2>&1; then
+  if command -v omarchy-pkg-aur-add >/dev/null 2>&1; then
+    omarchy-pkg-aur-add waydroid
+  elif command -v yay >/dev/null 2>&1; then
+    yay -S --needed --noconfirm waydroid
+  else
+    sudo pacman -S --needed --noconfirm waydroid
+  fi
+fi
+
+# Ensure binder-aurora DKMS sources are installed
+if [[ ! -f "${DKMS_SRC}/dkms.conf" ]]; then
+  TMP_DIR="$(mktemp -d)"
+  trap 'rm -rf "${TMP_DIR}"' EXIT
+  git clone --depth=1 "${REPO_URL}" "${TMP_DIR}/binder-aurora-dkms"
+  sudo "${TMP_DIR}/binder-aurora-dkms/install-dkms.sh"
+else
+  KVER="$(uname -r)"
+  if ! grep -q '^CONFIG_ANDROID_BINDER_IPC=[ym]' "/usr/lib/modules/${KVER}/build/.config" 2>/dev/null; then
+    if ! dkms status -m binder-aurora -v 7.3 -k "${KVER}" | grep -q installed; then
+      sudo dkms install -m binder-aurora -v 7.3 -k "${KVER}"
+    fi
+    sudo modprobe binder_linux
+  fi
+fi
+
+# Configure Apple Silicon user4k wrapper, system-Python waydroid wrapper, SwiftShader, and UFW
+echo "Configuring Waydroid runtime for Apple Silicon / linux-aurora..."
+sudo install -d -m 755 /usr/local/bin /etc/systemd/system/waydroid-container.service.d
+
+sudo tee /usr/local/bin/waydroid-container-user4k >/dev/null <<'PYEOF'
+#!/usr/bin/python3
+import ctypes
+import os
+
+PR_AURORA_SET_DEFAULT_PAGE_SIZE = 0x41555003
+libc = ctypes.CDLL(None, use_errno=True)
+rc = libc.prctl(PR_AURORA_SET_DEFAULT_PAGE_SIZE, 4096, 0, 0, 0)
+if rc != 0:
+    err = ctypes.get_errno()
+    print(f"waydroid-container-user4k: prctl(4096) returned {rc} (errno={err})", flush=True)
+
+os.execv("/usr/bin/python3", ["/usr/bin/python3", "/usr/bin/waydroid", "container", "start"])
+PYEOF
+sudo chmod 755 /usr/local/bin/waydroid-container-user4k
+
+sudo tee /etc/systemd/system/waydroid-container.service.d/10-aurora-user4k.conf >/dev/null <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/waydroid-container-user4k
+EOF
+sudo chmod 644 /etc/systemd/system/waydroid-container.service.d/10-aurora-user4k.conf
+
+sudo tee /usr/local/bin/waydroid >/dev/null <<'EOF'
+#!/bin/sh
+exec /usr/bin/python3 /usr/bin/waydroid "$@"
+EOF
+sudo chmod 755 /usr/local/bin/waydroid
+
+if [[ ! -f /var/lib/waydroid/waydroid.cfg ]]; then
+  echo "Initializing Waydroid images..."
+  sudo /usr/local/bin/waydroid init
+fi
+
+# Apple Silicon aurora DRM driver needs SwiftShader fallback with LineageOS 20 Android Mesa
+if [[ -f /var/lib/waydroid/waydroid_base.prop ]] && \
+   [[ "$(basename "$(readlink -f /sys/class/drm/renderD128/device/driver 2>/dev/null || true)")" == "aurora" ]]; then
+  sudo sed -i '/^ro\.hardware\.gralloc=/d; /^ro\.hardware\.egl=/d; /^gralloc\.gbm\.device=/d' /var/lib/waydroid/waydroid_base.prop
+  printf 'ro.hardware.gralloc=default\nro.hardware.egl=swiftshader\n' | sudo tee -a /var/lib/waydroid/waydroid_base.prop >/dev/null
+fi
+
+if command -v ufw >/dev/null 2>&1 && sudo ufw status 2>/dev/null | grep -q '^Status: active'; then
+  sudo ufw allow in on waydroid0 to any port 67 proto udp comment "omarchy-waydroid" >/dev/null
+  sudo ufw allow in on waydroid0 to any port 53 comment "omarchy-waydroid" >/dev/null
+  sudo ufw route allow in on waydroid0 comment "omarchy-waydroid" >/dev/null
+fi
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now waydroid-container.service
+sudo systemctl restart waydroid-container.service
+
+echo ""
+echo "Waydroid is installed and ready on stock linux-aurora."
+echo "Launch Waydroid from your app menu, then run 'omarchy install waydroid ui' for the Material You UI reskin."
