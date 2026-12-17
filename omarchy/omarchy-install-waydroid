@@ -98,6 +98,16 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now waydroid-container.service
 sudo systemctl restart waydroid-container.service
 
+# Lock default floating phone window dimensions (prevents SwiftShader surfaceflinger resize crashes)
+if command -v omarchy-waydroid-window >/dev/null 2>&1; then
+  omarchy-waydroid-window float phone right || true
+  if [[ -f "${HOME}/.config/hypr/hyprland.lua" ]] && ! grep -q 'hypr\.waydroid' "${HOME}/.config/hypr/hyprland.lua"; then
+    printf '\npcall(require, "hypr.waydroid")\n' >> "${HOME}/.config/hypr/hyprland.lua"
+    hyprctl reload >/dev/null 2>&1 || true
+  fi
+fi
+
 echo ""
 echo "Waydroid is installed and ready on stock linux-aurora."
-echo "Launch Waydroid from your app menu, then run 'omarchy install waydroid ui' for the Material You UI reskin."
+echo "Launch Waydroid from your app menu, switch UI with 'omarchy install waydroid ui <preset>',"
+echo "and configure floating size/position with 'omarchy-waydroid-window'."

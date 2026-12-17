@@ -48,9 +48,10 @@ makepkg -si
 Then use the native Omarchy CLI commands:
 
 ```bash
-omarchy install waydroid             # Installs Waydroid + user4k wrapper + SwiftShader + UFW rules
+omarchy install waydroid             # Installs Waydroid + user4k wrapper + SwiftShader + UFW rules + resize-safe floating rule
 omarchy install waydroid ui --list   # Lists 10 famous Android UI presets (xiaomi, pixel, samsung, oneplus, dex, nothing, ...)
-omarchy install waydroid ui xiaomi   # Switches Android UI preset live (xiaomi, pixel, pixel-dark, samsung, samsung-dark, oneplus, dex, nothing, minimal, lineage)
+omarchy install waydroid ui samsung  # Switches Android UI preset live and auto-grants launcher permissions
+omarchy-waydroid-window float phone right  # Locks floating window & Waydroid surface size (prevents SwiftShader surfaceflinger resize crashes)
 ```
 
 Both commands register automatically in `omarchy install --help`.

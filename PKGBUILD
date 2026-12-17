@@ -38,4 +38,5 @@ EOF
 
   install -Dm755 "${_src}/omarchy/omarchy-install-waydroid" "${pkgdir}/usr/bin/omarchy-install-waydroid"
   install -Dm755 "${_src}/omarchy/omarchy-install-waydroid-ui" "${pkgdir}/usr/bin/omarchy-install-waydroid-ui"
+  install -Dm755 "${_src}/omarchy/omarchy-waydroid-window" "${pkgdir}/usr/bin/omarchy-waydroid-window"
 }

@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Configure Waydroid's fixed Hyprland floating window, pin state, & locked surface dimensions
+# (prevents SwiftShader surfaceflinger SIGSEGV on dynamic window resize).
+#
+# Usage:
+#   omarchy-waydroid-window status
+#   omarchy-waydroid-window get <mode|size|pos|pin>
+#   omarchy-waydroid-window float <compact|phone|tall|tablet|landscape> [pos]
+#   omarchy-waydroid-window pos <left|center|right|top-left|top-right|bottom-left|bottom-right>
+#   omarchy-waydroid-window pin <on|off|toggle>
+#   omarchy-waydroid-window tile
+set -euo pipefail
+
+STATE_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/waydroid-window.env"
+HYPR_RULE="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/waydroid.lua"
+WAYDROID_BIN="/usr/local/bin/waydroid"
+[[ -x "$WAYDROID_BIN" ]] || WAYDROID_BIN="/usr/bin/waydroid"
+
+MODE="float"
+SIZE="phone"
+POS="right"
+PIN="off"
+
+if [[ -f "$STATE_FILE" ]]; then
+  # shellcheck disable=SC1090
+  source "$STATE_FILE"
+fi
+
+dims_for_size() {
+  case "$1" in
+    compact)   echo "390 760" ;;
+    phone)     echo "440 860" ;;
+    tall)      echo "480 960" ;;
+    tablet)    echo "760 980" ;;
+    landscape) echo "1180 740" ;;
+    *)         echo "440 860" ;;
+  esac
+}
+
+move_expr_for_pos() {
+  case "$1" in
+    left)         echo '{ "20", "(monitor_h-window_h)/2" }' ;;
+    center)       echo '{ "(monitor_w-window_w)/2", "(monitor_h-window_h)/2" }' ;;
+    right)        echo '{ "(monitor_w-window_w-20)", "(monitor_h-window_h)/2" }' ;;
+    top-left)     echo '{ "20", "44" }' ;;
+    top-right)    echo '{ "(monitor_w-window_w-20)", "44" }' ;;
+    bottom-left)  echo '{ "20", "(monitor_h-window_h-20)" }' ;;
+    bottom-right) echo '{ "(monitor_w-window_w-20)", "(monitor_h-window_h-20)" }' ;;
+    *)            echo '{ "(monitor_w-window_w-20)", "(monitor_h-window_h)/2" }' ;;
+  esac
+}
+
+save_state() {
+  mkdir -p "$(dirname "$STATE_FILE")"
+  cat >"$STATE_FILE" <<EOF
+MODE="${MODE}"
+SIZE="${SIZE}"
+POS="${POS}"
+PIN="${PIN}"
+EOF
+}
+
+write_hypr_rule() {
+  mkdir -p "$(dirname "$HYPR_RULE")"
+  if [[ "$MODE" == "tile" ]]; then
+    cat >"$HYPR_RULE" <<'EOF'
+-- Managed by omarchy-waydroid-window (tiled mode)
+EOF
+  else
+    read -r W H < <(dims_for_size "$SIZE")
+    MOVE_EXPR="$(move_expr_for_pos "$POS")"
+    PIN_BOOL="false"
+    [[ "$PIN" == "on" ]] && PIN_BOOL="true"
+    cat >"$HYPR_RULE" <<EOF
+-- Managed by omarchy-waydroid-window (${SIZE} @ ${POS}, pin=${PIN})
+-- Fixed floating dimensions prevent SwiftShader surfaceflinger resize crashes.
+o.window("^Waydroid$", {
+  float = true,
+  pin = ${PIN_BOOL},
+  size = { ${W}, ${H} },
+  keep_aspect_ratio = true,
+  move = ${MOVE_EXPR},
+})
+EOF
+  fi
+}
+
+apply_live() {
+  local DO_RESIZE="${1:-1}"
+  hyprctl reload >/dev/null 2>&1 || true
+
+  if "$WAYDROID_BIN" status 2>/dev/null | grep -q 'Container:.*RUNNING'; then
+    if [[ "$MODE" == "tile" ]]; then
+      "$WAYDROID_BIN" prop set persist.waydroid.width "" >/dev/null 2>&1 || true
+      "$WAYDROID_BIN" prop set persist.waydroid.height "" >/dev/null 2>&1 || true
+    else
+      read -r W H < <(dims_for_size "$SIZE")
+      "$WAYDROID_BIN" prop set persist.waydroid.width "$W" >/dev/null 2>&1 || true
+      "$WAYDROID_BIN" prop set persist.waydroid.height "$H" >/dev/null 2>&1 || true
+    fi
+  fi
+
+  local CLIENT_JSON ADDR CUR_PIN
+  CLIENT_JSON="$(hyprctl clients -j 2>/dev/null | jq -c '.[] | select(.class == "Waydroid")' | head -n 1 || true)"
+  [[ -n "$CLIENT_JSON" ]] || return 0
+  ADDR="$(jq -r '.address // ""' <<<"$CLIENT_JSON")"
+  CUR_PIN="$(jq -r '.pinned // false' <<<"$CLIENT_JSON")"
+  [[ -n "$ADDR" ]] || return 0
+  WIN="address:${ADDR}"
+
+  if [[ "$MODE" == "tile" ]]; then
+    [[ "$CUR_PIN" == "true" ]] && hyprctl dispatch "hl.dsp.window.pin({ window = \"${WIN}\" })" >/dev/null 2>&1 || true
+    hyprctl dispatch "hl.dsp.window.float({ window = \"${WIN}\", action = \"off\" })" >/dev/null 2>&1 || true
+    return 0
+  fi
+
+  read -r W H < <(dims_for_size "$SIZE")
+  read -r MON_W MON_H < <(hyprctl monitors -j 2>/dev/null | jq -r '(.[] | select(.focused)) // .[0] | "\((.width / (.scale // 1)) | floor) \((.height / (.scale // 1)) | floor)"')
+  MON_W="${MON_W:-1920}"
+  MON_H="${MON_H:-1080}"
+
+  case "$POS" in
+    left)         X=20; Y=$(( (MON_H - H) / 2 )) ;;
+    center)       X=$(( (MON_W - W) / 2 )); Y=$(( (MON_H - H) / 2 )) ;;
+    right)        X=$(( MON_W - W - 20 )); Y=$(( (MON_H - H) / 2 )) ;;
+    top-left)     X=20; Y=44 ;;
+    top-right)    X=$(( MON_W - W - 20 )); Y=44 ;;
+    bottom-left)  X=20; Y=$(( MON_H - H - 20 )) ;;
+    bottom-right) X=$(( MON_W - W - 20 )); Y=$(( MON_H - H - 20 )) ;;
+    *)            X=$(( MON_W - W - 20 )); Y=$(( (MON_H - H) / 2 )) ;;
+  esac
+  (( Y < 44 )) && Y=44
+  (( X < 20 )) && X=20
+
+  if [[ "$DO_RESIZE" == "1" ]]; then
+    hyprctl --batch \
+      "dispatch hl.dsp.window.float({ window = \"${WIN}\", action = \"on\" }) ; dispatch hl.dsp.window.resize({ window = \"${WIN}\", x = ${W}, y = ${H} }) ; dispatch hl.dsp.window.move({ window = \"${WIN}\", x = ${X}, y = ${Y} })" \
+      >/dev/null 2>&1 || true
+  else
+    hyprctl --batch \
+      "dispatch hl.dsp.window.float({ window = \"${WIN}\", action = \"on\" }) ; dispatch hl.dsp.window.move({ window = \"${WIN}\", x = ${X}, y = ${Y} })" \
+      >/dev/null 2>&1 || true
+  fi
+
+  if [[ "$PIN" == "on" && "$CUR_PIN" != "true" ]] || [[ "$PIN" == "off" && "$CUR_PIN" == "true" ]]; then
+    hyprctl dispatch "hl.dsp.window.pin({ window = \"${WIN}\" })" >/dev/null 2>&1 || true
+  fi
+}
+
+CMD="${1:-status}"
+case "$CMD" in
+  status)
+    echo "MODE=${MODE} SIZE=${SIZE} POS=${POS} PIN=${PIN}"
+    ;;
+  get)
+    case "${2:-}" in
+      mode) echo "$MODE" ;;
+      size) echo "$SIZE" ;;
+      pos)  echo "$POS" ;;
+      pin)  echo "$PIN" ;;
+      *)    echo "Usage: $0 get <mode|size|pos|pin>" >&2; exit 1 ;;
+    esac
+    ;;
+  float)
+    MODE="float"
+    [[ -n "${2:-}" ]] && SIZE="$2"
+    [[ -n "${3:-}" ]] && POS="$3"
+    save_state
+    write_hypr_rule
+    apply_live 1
+    echo "Waydroid floating: ${SIZE} @ ${POS} (pin=${PIN})"
+    ;;
+  pos)
+    MODE="float"
+    POS="${2:-right}"
+    save_state
+    write_hypr_rule
+    apply_live 0
+    echo "Waydroid position: ${POS}"
+    ;;
+  pin)
+    case "${2:-toggle}" in
+      on)     PIN="on" ;;
+      off)    PIN="off" ;;
+      toggle) [[ "$PIN" == "on" ]] && PIN="off" || PIN="on" ;;
+      *)      echo "Usage: $0 pin <on|off|toggle>" >&2; exit 1 ;;
+    esac
+    MODE="float"
+    save_state
+    write_hypr_rule
+    apply_live 0
+    echo "Waydroid pin: ${PIN}"
+    ;;
+  tile)
+    MODE="tile"
+    PIN="off"
+    save_state
+    write_hypr_rule
+    apply_live 0
+    echo "Waydroid tiled"
+    ;;
+  *)
+    echo "Usage: $0 [status | get <mode|size|pos|pin> | float <compact|phone|tall|tablet|landscape> [pos] | pos <left|center|right|top-left|top-right|bottom-left|bottom-right> | pin <on|off|toggle> | tile]" >&2
+    exit 1
+    ;;
+esac
