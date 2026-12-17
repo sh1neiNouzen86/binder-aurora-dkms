@@ -2,29 +2,104 @@
 
 # omarchy:group=install
 # omarchy:name=waydroid ui
-# omarchy:summary=Reskin Waydroid with Lawnchair 15, Lawnicons, Material You Dark OLED theme, and snappy 0.5x animations
+# omarchy:summary=Reskin Waydroid with 10 famous Android UI presets (Pixel, One UI, DeX, Nothing OS, OxygenOS, HyperOS, Minimal, LineageOS)
+# omarchy:args=[--list | xiaomi | pixel | pixel-dark | samsung | samsung-dark | oneplus | dex | nothing | minimal | lineage]
 # omarchy:requires-sudo=false
 
 set -euo pipefail
 
 LAWNCHAIR_URL="https://github.com/LawnchairLauncher/lawnchair/releases/download/v15.0.0-beta3.0/Lawnchair.15.0.0.Beta.3.0.apk"
 LAWNICONS_URL="https://github.com/LawnchairLauncher/lawnicons/releases/download/v2.19.0/Lawnicons.2.19.0.apk"
+KVAESITSO_URL="https://github.com/MM2-0/Kvaesitso/releases/download/v1.42.1/de.mm20.launcher2.release-v1.42.1.apk"
+SMARTDOCK_URL="https://f-droid.org/repo/cu.axel.smartdock_1150.apk"
+KISS_URL="https://f-droid.org/repo/fr.neamar.kiss_232.apk"
+
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy-waydroid-ui"
 WAYDROID_BIN="/usr/local/bin/waydroid"
 [[ -x "$WAYDROID_BIN" ]] || WAYDROID_BIN="/usr/bin/waydroid"
 
+print_presets() {
+  cat <<'EOF'
+Available Android UI presets (10 famous Android UIs):
+
+  1. xiaomi       Xiaomi HyperOS / MIUI (alias: hyperos — airy light, filled squircle icons, HyperOS Blue, Lato font)
+  2. pixel        Google Pixel (Material You Light — Lawnchair 15, Google Blue, circle icons)
+  3. pixel-dark   Google Pixel Dark (Material You Dark — Lawnchair 15, slate dark, dynamic blue)
+  4. samsung      Samsung One UI (alias: oneui — Light, Samsung squircle + 'sam' icons, vibrant Samsung Blue)
+  5. samsung-dark Samsung One UI Dark (alias: oneui-dark — Dark, Samsung squircle + 'sam' icons)
+  6. oneplus      OnePlus OxygenOS (alias: oxygen — OLED black, OnePlus Red accent, ultra-snappy 0.25x animations)
+  7. dex          Samsung DeX / ChromeOS Desktop (SmartDock taskbar + start menu + freeform windows + 180 DPI)
+  8. nothing      Nothing OS (Kvaesitso modular launcher, pure OLED black, Rubik geometric font, red/mono accent)
+  9. minimal      Minimalist Keyboard-First (KISS Launcher, pebble icons, Rubik font, instant 0.25x)
+ 10. lineage      Stock LineageOS / Clean AOSP (Trebuchet Quickstep, Lineage Teal, teardrop icons)
+
+Usage:
+  omarchy install waydroid ui <preset>
+  omarchy install waydroid ui --list
+EOF
+}
+
+if [[ "${1:-}" == "--list" || "${1:-}" == "-l" ]]; then
+  print_presets
+  exit 0
+fi
+
+PRESET="${1:-}"
+if [[ -z "$PRESET" ]]; then
+  if command -v gum >/dev/null 2>&1; then
+    CHOICE="$(printf '%s\n' \
+      "xiaomi — Xiaomi HyperOS / MIUI (Light + Filled Squircle)" \
+      "pixel — Google Pixel (Material You Light)" \
+      "pixel-dark — Google Pixel (Material You Dark)" \
+      "samsung — Samsung One UI (Light + Samsung Icons)" \
+      "samsung-dark — Samsung One UI (Dark + Samsung Icons)" \
+      "oneplus — OnePlus OxygenOS (OLED + Red + 0.25x)" \
+      "dex — Samsung DeX / ChromeOS Desktop (SmartDock)" \
+      "nothing — Nothing OS (Kvaesitso + OLED + Rubik)" \
+      "minimal — Minimalist Keyboard-First (KISS)" \
+      "lineage — Stock LineageOS / Clean AOSP" | gum choose --header="Choose an Android UI preset for Waydroid:")"
+    PRESET="${CHOICE%% —*}"
+  else
+    print_presets
+    read -rp "Enter preset name [xiaomi]: " PRESET
+    PRESET="${PRESET:-xiaomi}"
+  fi
+fi
+
+# Preset definitions:
+# LAUNCHER | NIGHT(yes/no) | BLACK(0/1) | SEED_HEX | STYLE | SHAPE | ICONPACK | FONT | DPI | ANIM | FREEFORM(0/1)
+case "$PRESET" in
+  xiaomi|hyperos)       SPEC="lawnchair|no|0|0D84FF|EXPRESSIVE|squircle|filled|lato|215|0.5|0" ;;
+  pixel)                SPEC="lawnchair|no|0|4285F4|TONAL_SPOT|default|rounded|default|225|0.5|0" ;;
+  pixel-dark)           SPEC="lawnchair|yes|0|8AB4F8|TONAL_SPOT|default|rounded|default|225|0.5|0" ;;
+  samsung|oneui)        SPEC="lawnchair|no|0|0381FE|VIBRANT|squircle|sam|default|245|0.5|0" ;;
+  samsung-dark|oneui-dark) SPEC="lawnchair|yes|0|3E91FF|VIBRANT|squircle|sam|default|245|0.5|0" ;;
+  oneplus|oxygen)       SPEC="lawnchair|yes|1|EB0028|EXPRESSIVE|roundedrect|filled|lato|220|0.25|0" ;;
+  dex)                  SPEC="smartdock|yes|0|1A73E8|TONAL_SPOT|roundedrect|rounded|lato|180|0.5|1" ;;
+  nothing)              SPEC="kvaesitso|yes|1|D71921|SPRITZ|default|kai|rubik|220|0.5|0" ;;
+  minimal)              SPEC="kiss|yes|0|607D8B|SPRITZ|pebble|victor|rubik|215|0.25|0" ;;
+  lineage)              SPEC="trebuchet|no|0|167C80|TONAL_SPOT|teardrop|default|default|225|0.5|0" ;;
+  *)
+    echo "Unknown preset: '$PRESET'" >&2
+    print_presets >&2
+    exit 1
+    ;;
+esac
+
+IFS='|' read -r LAUNCHER NIGHT BLACK SEED STYLE SHAPE ICONPACK FONT DPI ANIM FREEFORM <<<"$SPEC"
+
 command -v adb >/dev/null 2>&1 || { echo "Missing adb (install android-tools)" >&2; exit 1; }
 command -v curl >/dev/null 2>&1 || { echo "Missing curl" >&2; exit 1; }
 
-mkdir -p "$CACHE_DIR"
-if [[ ! -f "$CACHE_DIR/Lawnchair.15.0.0.Beta.3.0.apk" ]]; then
-  echo "Downloading Lawnchair 15 Beta 3..."
-  curl -fL "$LAWNCHAIR_URL" -o "$CACHE_DIR/Lawnchair.15.0.0.Beta.3.0.apk"
-fi
-if [[ ! -f "$CACHE_DIR/Lawnicons.2.19.0.apk" ]]; then
-  echo "Downloading Lawnicons 2.19.0..."
-  curl -fL "$LAWNICONS_URL" -o "$CACHE_DIR/Lawnicons.2.19.0.apk"
-fi
+fetch_apk() {
+  local name="$1" url="$2"
+  mkdir -p "$CACHE_DIR"
+  if [[ ! -f "$CACHE_DIR/$name" ]]; then
+    echo "Downloading $name..." >&2
+    curl -fL "$url" -o "$CACHE_DIR/$name"
+  fi
+  printf '%s\n' "$CACHE_DIR/$name"
+}
 
 if ! "$WAYDROID_BIN" status 2>/dev/null | grep -q 'Session:.*RUNNING'; then
   echo "Starting Waydroid session..."
@@ -40,7 +115,6 @@ for _ in $(seq 1 30); do
 done
 [[ -n "$IP" ]] || { echo "Waydroid container IP not ready. Start Waydroid and retry." >&2; exit 1; }
 
-echo "Connecting ADB to ${IP}:5555 (accept USB debugging in Android if prompted)..."
 adb start-server >/dev/null 2>&1 || true
 for _ in $(seq 1 20); do
   adb connect "${IP}:5555" >/dev/null 2>&1 || true
@@ -59,32 +133,116 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 
-echo "Installing Lawnchair 15 and Lawnicons 2.19.0..."
-"${ADB[@]}" install -r "$CACHE_DIR/Lawnchair.15.0.0.Beta.3.0.apk"
-"${ADB[@]}" install -r "$CACHE_DIR/Lawnicons.2.19.0.apk"
+# Ensure required launcher APK is installed
+HOME_PATTERN=""
+case "$LAUNCHER" in
+  lawnchair)
+    if ! "${ADB[@]}" shell pm list packages app.lawnchair 2>/dev/null | grep -q app.lawnchair; then
+      APK="$(fetch_apk "Lawnchair.15.0.0.Beta.3.0.apk" "$LAWNCHAIR_URL")"
+      "${ADB[@]}" install -r "$APK"
+    fi
+    if ! "${ADB[@]}" shell pm list packages app.lawnchair.lawnicons 2>/dev/null | grep -q lawnicons; then
+      APK="$(fetch_apk "Lawnicons.2.19.0.apk" "$LAWNICONS_URL")"
+      "${ADB[@]}" install -r "$APK"
+    fi
+    HOME_PATTERN="app.lawnchair"
+    ;;
+  smartdock)
+    if ! "${ADB[@]}" shell pm list packages cu.axel.smartdock 2>/dev/null | grep -q smartdock; then
+      APK="$(fetch_apk "cu.axel.smartdock_1150.apk" "$SMARTDOCK_URL")"
+      "${ADB[@]}" install -r "$APK"
+    fi
+    HOME_PATTERN="cu.axel.smartdock"
+    ;;
+  kvaesitso)
+    if ! "${ADB[@]}" shell pm list packages de.mm20.launcher2 2>/dev/null | grep -q de.mm20.launcher2; then
+      APK="$(fetch_apk "de.mm20.launcher2.release-v1.42.1.apk" "$KVAESITSO_URL")"
+      "${ADB[@]}" install -r "$APK"
+    fi
+    HOME_PATTERN="de.mm20.launcher2"
+    ;;
+  kiss)
+    if ! "${ADB[@]}" shell pm list packages fr.neamar.kiss 2>/dev/null | grep -q fr.neamar.kiss; then
+      APK="$(fetch_apk "fr.neamar.kiss_232.apk" "$KISS_URL")"
+      "${ADB[@]}" install -r "$APK"
+    fi
+    HOME_PATTERN="fr.neamar.kiss"
+    ;;
+  trebuchet)
+    HOME_PATTERN="com.android.launcher3"
+    ;;
+esac
 
-echo "Applying Material You Dark OLED theme, Rounded Squircle icons, Lato font, and 0.5x animations..."
+echo "Applying preset '${PRESET}' (launcher=${LAUNCHER}, night=${NIGHT}, black=${BLACK}, seed=#${SEED}, shape=${SHAPE}, icons=${ICONPACK}, font=${FONT}, dpi=${DPI})..."
+
+MONET_JSON="{\"android.theme.customization.system_palette\":\"${SEED}\",\"android.theme.customization.accent_color\":\"${SEED}\",\"android.theme.customization.theme_style\":\"${STYLE}\",\"android.theme.customization.color_source\":\"preset\"}"
+
 "${ADB[@]}" shell "
-cmd uimode night yes
-cmd overlay enable org.lineageos.overlay.customization.blacktheme 2>/dev/null || true
-cmd overlay enable com.android.theme.icon.squircle 2>/dev/null || true
-cmd overlay enable com.android.theme.icon_pack.rounded.android 2>/dev/null || true
-cmd overlay enable com.android.theme.icon_pack.rounded.systemui 2>/dev/null || true
-cmd overlay enable com.android.theme.icon_pack.rounded.settings 2>/dev/null || true
-cmd overlay enable org.lineageos.overlay.font.lato 2>/dev/null || true
-settings put global window_animation_scale 0.5
-settings put global transition_animation_scale 0.5
-settings put global animator_duration_scale 0.5
+# Reset previous overlays cleanly
+for o in \
+  org.lineageos.overlay.customization.blacktheme \
+  com.android.theme.icon.squircle \
+  com.android.theme.icon.roundedrect \
+  com.android.theme.icon.pebble \
+  com.android.theme.icon.teardrop \
+  com.android.theme.icon.taperedrect \
+  com.android.theme.icon.vessel \
+  com.android.theme.icon.square \
+  org.lineageos.overlay.font.lato \
+  org.lineageos.overlay.font.rubik \
+  com.android.theme.font.notoserifsource; do
+  cmd overlay disable \"\$o\" 2>/dev/null || true
+done
+
+for pack in circular filled kai rounded sam victor; do
+  for scope in android settings systemui launcher; do
+    cmd overlay disable \"com.android.theme.icon_pack.\${pack}.\${scope}\" 2>/dev/null || true
+  done
+done
+
+# Night mode & OLED black theme
+cmd uimode night ${NIGHT}
+if [ '${BLACK}' = '1' ]; then
+  cmd overlay enable org.lineageos.overlay.customization.blacktheme 2>/dev/null || true
+fi
+
+# Icon shape
+if [ '${SHAPE}' != 'default' ]; then
+  cmd overlay enable \"com.android.theme.icon.${SHAPE}\" 2>/dev/null || true
+fi
+
+# System icon pack
+if [ '${ICONPACK}' != 'default' ]; then
+  for scope in android settings systemui launcher; do
+    cmd overlay enable \"com.android.theme.icon_pack.${ICONPACK}.\${scope}\" 2>/dev/null || true
+  done
+fi
+
+# Font
+if [ '${FONT}' = 'lato' ]; then
+  cmd overlay enable org.lineageos.overlay.font.lato 2>/dev/null || true
+elif [ '${FONT}' = 'rubik' ]; then
+  cmd overlay enable org.lineageos.overlay.font.rubik 2>/dev/null || true
+fi
+
+# Material You Monet palette + animations + DPI + freeform desktop mode
+settings put secure theme_customization_overlay_packages '${MONET_JSON}'
+settings put global window_animation_scale ${ANIM}
+settings put global transition_animation_scale ${ANIM}
+settings put global animator_duration_scale ${ANIM}
 settings put global disable_window_blurs 1
-settings put secure themed_icon 1
+settings put global enable_freeform_support ${FREEFORM}
+settings put global force_resizable_activities ${FREEFORM}
+wm density ${DPI}
 "
 
-LAWN_COMP="$("${ADB[@]}" shell "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.HOME" | grep -i lawnchair | awk '{print $NF}' | head -n 1 | tr -d '\r')"
-if [[ -n "$LAWN_COMP" ]]; then
-  echo "Setting default home launcher to ${LAWN_COMP}..."
-  "${ADB[@]}" shell "cmd package set-home-activity ${LAWN_COMP}"
+HOME_COMP="$("${ADB[@]}" shell "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.HOME" | grep -i "${HOME_PATTERN}" | awk '{print $NF}' | head -n 1 | tr -d '\r')"
+if [[ -n "$HOME_COMP" ]]; then
+  echo "Setting default home launcher to ${HOME_COMP}..."
+  "${ADB[@]}" shell "cmd package set-home-activity ${HOME_COMP}"
   "${ADB[@]}" shell "am start -a android.intent.action.MAIN -c android.intent.category.HOME" >/dev/null
 fi
 
 echo ""
-echo "Waydroid UI reskin applied! Inside Lawnchair Settings -> General -> Icon pack, select Lawnicons to enable monochrome Material You icons."
+echo "Applied Android UI preset: ${PRESET}"
+echo "Switch anytime with: omarchy install waydroid ui <preset> (or --list to see all 10)"

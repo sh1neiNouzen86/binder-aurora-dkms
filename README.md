@@ -48,8 +48,9 @@ makepkg -si
 Then use the native Omarchy CLI commands:
 
 ```bash
-omarchy install waydroid      # Installs Waydroid + user4k wrapper + SwiftShader + UFW rules
-omarchy install waydroid ui   # Reskins Android with Lawnchair 15 + Lawnicons + Material You Dark OLED
+omarchy install waydroid             # Installs Waydroid + user4k wrapper + SwiftShader + UFW rules
+omarchy install waydroid ui --list   # Lists 10 famous Android UI presets (xiaomi, pixel, samsung, oneplus, dex, nothing, ...)
+omarchy install waydroid ui xiaomi   # Switches Android UI preset live (xiaomi, pixel, pixel-dark, samsung, samsung-dark, oneplus, dex, nothing, minimal, lineage)
 ```
 
 Both commands register automatically in `omarchy install --help`.
